@@ -25,7 +25,7 @@ logger = get_logger(__name__)
 
 st.set_page_config(
     page_title="Local AI Agent with RAG",
-    page_icon=":robot_face:",
+    page_icon="🤖",
     layout="centered",
 )
 

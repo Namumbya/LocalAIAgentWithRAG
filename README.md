@@ -90,7 +90,7 @@ uv run streamlit run app.py
 uv run python main.py
 ```
 
-First run indexes the CSV into `chroma_langchain_db/`. Later runs reuse that folder.
+First run indexes the CSV into `chroma_langchain_db/`. Later runs reuse that folder, so after the CSV changes, reindex (sidebar button or delete the folder).
 
 If you see a connection error, Ollama is not running. Install it, open the app, then pull the models above.
 
@@ -132,3 +132,7 @@ Tests mock Ollama/Chroma so they run offline. CI runs the same checks on every p
 - Streamlit (chat UI)
 - pandas (CSV + rating filters)
 - Ruff + mypy (dev)
+
+## License
+
+[MIT](LICENSE). The sample reviews in `realistic_restaurant_reviews.csv` were written for this project and describe a fictional restaurant, so they are covered too.
