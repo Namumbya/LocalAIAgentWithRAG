@@ -49,6 +49,15 @@ def test_needs_review_tools():
     assert agent._needs_review_tools("What are the worst complaints?")
     assert not agent._needs_review_tools("Hi")
     assert not agent._needs_review_tools("thanks")
+    assert not agent._needs_review_tools("pardon")
+
+
+def test_is_clarification():
+    assert agent._is_clarification("pardon")
+    assert agent._is_clarification("Pardon?")
+    assert agent._is_clarification("what?")
+    assert agent._is_clarification("say again")
+    assert not agent._is_clarification("Should I order the pepperoni pizza?")
 
 
 def test_fallback_tool_for_question_routes(monkeypatch):
@@ -129,6 +138,62 @@ def test_is_follow_up():
     assert not agent._is_follow_up("Is the vegan pizza any good?")
     assert not agent._is_follow_up("Should I order the BBQ chicken pizza?")
 
+
+def test_run_turn_clarification_restates_previous(monkeypatch):
+    prior = _prior_turn_with_tool_evidence()
+    fake_agent = MagicMock()
+    fake_agent.invoke.side_effect = AssertionError("clarification should skip the model")
+
+    history, answer, trace = agent.run_turn(fake_agent, prior, "pardon")
+
+    assert "previous answer again" in answer
+    assert "Main complaints are late delivery." in answer
+    assert trace == []
+    fake_agent.invoke.assert_not_called()
+    assert history[-1].content == answer
+
+
+def test_run_turn_double_clarification_does_not_nest():
+    prior = _prior_turn_with_tool_evidence()
+    fake_agent = MagicMock()
+    fake_agent.invoke.side_effect = AssertionError("clarification should skip the model")
+
+    history, first_answer, _ = agent.run_turn(fake_agent, prior, "pardon")
+    history, second_answer, trace = agent.run_turn(fake_agent, history, "pardon")
+
+    assert second_answer == first_answer
+    assert second_answer.count(agent._RESTATEMENT_PREFIX) == 1
+    assert "Main complaints are late delivery." in second_answer
+    assert trace == []
+    fake_agent.invoke.assert_not_called()
+
+
+def test_looks_like_refusal_avoids_false_positives():
+    assert agent._looks_like_refusal("I'm sorry, but I can't assist with that.")
+    assert agent._looks_like_refusal("I cannot help with that.")
+    assert agent._looks_like_refusal("As an AI language model, I can't answer that.")
+    assert not agent._looks_like_refusal("As an AI fan, I love the vegan pizza.")
+    assert not agent._looks_like_refusal("Great crust! I can't help loving it.")
+
+
+def test_run_turn_replaces_soft_refusal(monkeypatch):
+    class FakeMessage:
+        def __init__(self, content):
+            self.content = content
+
+    fake_agent = MagicMock()
+    fake_agent.invoke.return_value = {
+        "messages": [
+            {"role": "user", "content": "hmm"},
+            FakeMessage("I'm sorry, but I can't assist with that."),
+        ]
+    }
+
+    _history, answer, trace = agent.run_turn(fake_agent, [], "hmm")
+
+    assert answer == agent._SOFT_REDIRECT
+    assert "can't assist" not in answer.lower()
+    assert trace == []
 
 
 def test_run_turn_skips_fallback_when_prior_tool_evidence_exists(monkeypatch):
