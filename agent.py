@@ -24,6 +24,29 @@ from tools import filter_reviews_by_rating, get_rating_stats, search_reviews
 logger = get_logger(__name__)
 
 _GREETINGS = {"hi", "hello", "hey", "thanks", "thank you", "bye", "goodbye"}
+_CLARIFICATIONS = {
+    "pardon",
+    "what",
+    "huh",
+    "come again",
+    "say again",
+    "say that again",
+    "repeat",
+    "repeat that",
+    "repeat please",
+    "can you repeat",
+    "can you say that again",
+    "i don't understand",
+    "i dont understand",
+    "don't understand",
+    "dont understand",
+    "sorry what",
+}
+_RESTATEMENT_PREFIX = "No problem — here's the previous answer again:\n\n"
+_SOFT_REDIRECT = (
+    "I can help with the sample reviews — try asking about a dish, "
+    "the worst complaints, rating stats, or an owner reply."
+)
 _REVIEW_HINTS = (
     "order",
     "review",
@@ -44,6 +67,13 @@ _REVIEW_HINTS = (
 _PREVIEW_LIMIT = 120
 _FOLLOW_UP_PATTERN = re.compile(
     r"\b(that|this|those|these|it|them|above|same|previous)\b", re.IGNORECASE
+)
+_REFUSAL_PATTERN = re.compile(
+    r"(?i)^(?:"
+    r"i(?:'m| am) sorry[,.]?\s+(?:but\s+)?i (?:can'?t|cannot)|"
+    r"i (?:can'?t|cannot) (?:assist|help)(?:\s+with that)?|"
+    r"as an ai(?: language model)?,\s+i (?:can'?t|cannot|don'?t|do not|am (?:not able|unable))"
+    r")\b"
 )
 
 SYSTEM_PROMPT = """You are a local customer-review operations assistant.
@@ -101,9 +131,14 @@ def _message_role(message: Any) -> str:
     return str(getattr(message, "type", "") or getattr(message, "role", ""))
 
 
+def _normalize_soft(text: str) -> str:
+    cleaned = " ".join(text.lower().strip().split())
+    return cleaned.rstrip("?!.,")
+
+
 def _needs_review_tools(text: str) -> bool:
     cleaned = " ".join(text.lower().strip().split())
-    if not cleaned or cleaned in _GREETINGS:
+    if not cleaned or cleaned in _GREETINGS or _normalize_soft(text) in _CLARIFICATIONS:
         return False
     return any(hint in cleaned for hint in _REVIEW_HINTS)
 
@@ -111,6 +146,31 @@ def _needs_review_tools(text: str) -> bool:
 def _is_follow_up(question: str) -> bool:
     """True if the question refers back to the previous answer ("draft a reply about that")."""
     return _FOLLOW_UP_PATTERN.search(question) is not None
+
+
+def _is_clarification(question: str) -> bool:
+    """True for short 'say that again' / 'pardon' style prompts."""
+    return _normalize_soft(question) in _CLARIFICATIONS
+
+
+def _looks_like_refusal(answer: str) -> bool:
+    return bool(_REFUSAL_PATTERN.search(answer.strip()))
+
+
+def _last_assistant_text(messages: list[Any]) -> str:
+    """Most recent non-empty assistant/AI text in history, skipping prior restatements."""
+    for message in reversed(messages):
+        if _message_role(message) not in {"ai", "assistant"}:
+            continue
+        if getattr(message, "tool_calls", None):
+            continue
+        text = message_text(
+            message.content if hasattr(message, "content") else message.get("content", "")
+        ).strip()
+        if not text or text.startswith(_RESTATEMENT_PREFIX):
+            continue
+        return text
+    return ""
 
 
 def _last_turn_has_tool_evidence(messages: list[Any]) -> bool:
@@ -339,6 +399,19 @@ def run_turn(
     history = list(history)
     user_index = len(history)
     prior_history = list(history)
+
+    # Small local models often refuse short clarifiers like "pardon". Restate
+    # the previous answer in code instead of trusting the model.
+    if _is_clarification(question):
+        previous = _last_assistant_text(prior_history)
+        answer = f"{_RESTATEMENT_PREFIX}{previous}" if previous else _SOFT_REDIRECT
+        history.append({"role": "user", "content": question})
+        history.append(AIMessage(content=answer))
+        logger.info("Q: %s", question)
+        logger.info("Clarification restatement (no model call)")
+        logger.info("A: %s", answer[:200] + ("..." if len(answer) > 200 else ""))
+        return history, answer, []
+
     history.append({"role": "user", "content": question})
     try:
         result = agent.invoke({"messages": history})
@@ -384,6 +457,11 @@ def run_turn(
             base_url=base_url,
         )
         history = _with_evidence(history, user_index, evidence, answer)
+    elif not trace and _looks_like_refusal(answer):
+        # Soft chitchat / unclear prompts: tiny models sometimes refuse.
+        logger.warning("Replacing model refusal with soft redirect")
+        answer = _SOFT_REDIRECT
+        history = [*history[: user_index + 1], AIMessage(content=answer)]
 
     logger.info("Q: %s", question)
     if trace:

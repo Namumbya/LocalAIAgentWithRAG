@@ -3,6 +3,8 @@ name = "local-ai-agent-with-rag"
 version = "0.1.0"
 description = "Local agentic RAG demo with LangChain v1 tools and Ollama (sample: restaurant reviews)"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.14"
 dependencies = [
     "langchain>=1.4.0,<2.0.0",
